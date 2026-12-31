@@ -42,7 +42,7 @@ impl JavaInfo {
     }
 
     /// Executes the Java executable, printing only stderr to the console.
-    /// Stdout is captured and discarded.
+    /// Stdout is discarded.
     ///
     /// See [`execute`](JavaInfo::execute) for details.
     pub fn execute_with_error(&self, args: &str) -> Result<(), JavaError> {
@@ -50,7 +50,7 @@ impl JavaInfo {
     }
 
     /// Executes the Java executable, printing only stdout to the console.
-    /// Stderr is captured and discarded.
+    /// Stderr is discarded.
     ///
     /// See [`execute`](JavaInfo::execute) for details.
     pub fn execute_with_output(&self, args: &str) -> Result<(), JavaError> {
@@ -67,35 +67,39 @@ impl JavaInfo {
         let mut cmd = Command::new(java_exe);
         cmd.args(&arg_vec);
 
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
+        // Only pipe the streams that are printed. Piping a stream without
+        // reading it deadlocks once the child fills the OS pipe buffer, so
+        // discarded streams go to null instead.
+        if matches!(mode, OutputMode::Both | OutputMode::OutputOnly) {
+            cmd.stdout(Stdio::piped());
+        } else {
+            cmd.stdout(Stdio::null());
+        }
+        if matches!(mode, OutputMode::Both | OutputMode::ErrorOnly) {
+            cmd.stderr(Stdio::piped());
+        } else {
+            cmd.stderr(Stdio::null());
+        }
 
         let mut child = cmd.spawn().map_err(JavaError::IoError)?;
 
-        let stdout = child.stdout.take().expect("Failed to get stdout pipe");
-        let stderr = child.stderr.take().expect("Failed to get stderr pipe");
-
-        let stdout_handle = if matches!(mode, OutputMode::Both | OutputMode::OutputOnly) {
-            Some(thread::spawn(move || {
+        let stdout_handle = child.stdout.take().map(|stdout| {
+            thread::spawn(move || {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().map_while(Result::ok) {
                     println!("{}", line);
                 }
-            }))
-        } else {
-            None
-        };
+            })
+        });
 
-        let stderr_handle = if matches!(mode, OutputMode::Both | OutputMode::ErrorOnly) {
-            Some(thread::spawn(move || {
+        let stderr_handle = child.stderr.take().map(|stderr| {
+            thread::spawn(move || {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines().map_while(Result::ok) {
                     eprintln!("{}", line);
                 }
-            }))
-        } else {
-            None
-        };
+            })
+        });
 
         let status = child.wait().map_err(JavaError::IoError)?;
 
